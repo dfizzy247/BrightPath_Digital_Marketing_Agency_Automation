@@ -1,0 +1,272 @@
+{
+  "name": "BrightPath - Reporting & Analytics",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Daily Report Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const now = new Date();\nconst yesterday = new Date(now);\nyesterday.setDate(yesterday.getDate() - 1);\n\nreturn [{\n  json: {\n    reportType: 'daily',\n    startDate: yesterday.toISOString().split('T')[0],\n    endDate: yesterday.toISOString().split('T')[0],\n    reportPeriod: yesterday.toLocaleDateString()\n  }\n}];"
+      },
+      "name": "Calculate Date Range",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://analyticsdata.googleapis.com/v1beta/properties/{{$env.GA4_PROPERTY_ID}}:runReport",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "dateRanges",
+              "value": "[{\"startDate\": \"{{$json.startDate}}\", \"endDate\": \"{{$json.endDate}}\"}]"
+            },
+            {
+              "name": "metrics",
+              "value": "[{\"name\": \"sessions\"}, {\"name\": \"totalUsers\"}, {\"name\": \"screenPageViews\"}]"
+            }
+          ]
+        }
+      },
+      "name": "Fetch GA4 Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [650, 300],
+      "credentials": {
+        "googleApi": {
+          "id": "12",
+          "name": "Google Analytics"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "campaign",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 10,
+        "filters": {
+          "status": "sent"
+        }
+      },
+      "name": "Fetch Mailchimp Data",
+      "type": "n8n-nodes-base.mailchimp",
+      "typeVersion": 1,
+      "position": [650, 450],
+      "credentials": {
+        "mailchimpApi": {
+          "id": "6",
+          "name": "Mailchimp"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "getAll",
+        "workspace": "={{$env.ASANA_WORKSPACE_ID}}",
+        "options": {
+          "completed_since": "={{$node['Calculate Date Range'].json.startDate}}"
+        }
+      },
+      "name": "Fetch Asana Data",
+      "type": "n8n-nodes-base.asana",
+      "typeVersion": 1,
+      "position": [650, 600],
+      "credentials": {
+        "asanaApi": {
+          "id": "2",
+          "name": "Asana API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const ga4 = $node['Fetch GA4 Data'].json;\nconst mailchimp = $node['Fetch Mailchimp Data'].json;\nconst asana = $node['Fetch Asana Data'].json;\n\nreturn [{\n  json: {\n    reportDate: $node['Calculate Date Range'].json.reportPeriod,\n    website: {\n      sessions: ga4.rows?.[0]?.metricValues?.[0]?.value || 0,\n      users: ga4.rows?.[0]?.metricValues?.[1]?.value || 0,\n      pageviews: ga4.rows?.[0]?.metricValues?.[2]?.value || 0\n    },\n    email: {\n      campaignsSent: mailchimp.length,\n      totalOpens: mailchimp.reduce((sum, c) => sum + (c.report_summary?.opens || 0), 0),\n      totalClicks: mailchimp.reduce((sum, c) => sum + (c.report_summary?.clicks || 0), 0)\n    },\n    projects: {\n      tasksCompleted: asana.length\n    }\n  }\n}];"
+      },
+      "name": "Aggregate Metrics",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "Generate an executive summary for this daily performance report:\n\nDATE: {{$json.reportDate}}\n\nMETRICS:\n- Website Sessions: {{$json.website.sessions}}\n- Website Users: {{$json.website.users}}\n- Email Campaigns Sent: {{$json.email.campaignsSent}}\n- Email Opens: {{$json.email.totalOpens}}\n- Tasks Completed: {{$json.projects.tasksCompleted}}\n\nCreate a concise summary (150-200 words):\n1. Overall performance assessment\n2. Key highlights (2-3 points)\n3. Any concerns or anomalies\n4. Forward-looking statement\n\nTone: Professional, data-driven\nFormat as markdown."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "name": "Generate AI Summary",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1050, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "7",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{$env.GOOGLE_SHEET_REPORT_ID}}",
+          "mode": "id"
+        },
+        "sheetName": "Daily Reports",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{$node['Calculate Date Range'].json.reportPeriod}}",
+            "Sessions": "={{$node['Aggregate Metrics'].json.website.sessions}}",
+            "Users": "={{$node['Aggregate Metrics'].json.website.users}}",
+            "Pageviews": "={{$node['Aggregate Metrics'].json.website.pageviews}}",
+            "Email Campaigns": "={{$node['Aggregate Metrics'].json.email.campaignsSent}}",
+            "Tasks Completed": "={{$node['Aggregate Metrics'].json.projects.tasksCompleted}}"
+          }
+        }
+      },
+      "name": "Update Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1250, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "13",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "team@brightpath.com",
+        "subject": "Daily Performance Report - {{$node['Calculate Date Range'].json.reportPeriod}}",
+        "emailFormat": "html",
+        "message": "<h2>Daily Performance Report</h2>\n\n<h3>Executive Summary</h3>\n{{$node['Generate AI Summary'].json.summary}}\n\n<h3>Key Metrics</h3>\n<ul>\n<li>Website Sessions: {{$node['Aggregate Metrics'].json.website.sessions}}</li>\n<li>Website Users: {{$node['Aggregate Metrics'].json.website.users}}</li>\n<li>Email Campaigns: {{$node['Aggregate Metrics'].json.email.campaignsSent}}</li>\n<li>Tasks Completed: {{$node['Aggregate Metrics'].json.projects.tasksCompleted}}</li>\n</ul>\n\n<p><a href=\"https://docs.google.com/spreadsheets/d/{{$env.GOOGLE_SHEET_REPORT_ID}}\">View Full Dashboard</a></p>"
+      },
+      "name": "Send Email Report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [1450, 300],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "4",
+          "name": "Gmail"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#daily-metrics",
+        "text": "📊 *Daily Performance Report* - {{$node['Calculate Date Range'].json.reportPeriod}}\n\n*Key Metrics:*\n• Sessions: {{$node['Aggregate Metrics'].json.website.sessions}}\n• Users: {{$node['Aggregate Metrics'].json.website.users}}\n• Email Campaigns: {{$node['Aggregate Metrics'].json.email.campaignsSent}}\n• Tasks Completed: {{$node['Aggregate Metrics'].json.projects.tasksCompleted}}\n\n{{$node['Generate AI Summary'].json.summary}}"
+      },
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1650, 300],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      },
+      "name": "Weekly Report Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 800]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 1 * *"
+            }
+          ]
+        }
+      },
+      "name": "Monthly Report Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 1000]
+    }
+  ],
+  "connections": {
+    "Daily Report Trigger": {
+      "main": [[{"node": "Calculate Date Range", "type": "main", "index": 0}]]
+    },
+    "Calculate Date Range": {
+      "main": [[
+        {"node": "Fetch GA4 Data", "type": "main", "index": 0},
+        {"node": "Fetch Mailchimp Data", "type": "main", "index": 0},
+        {"node": "Fetch Asana Data", "type": "main", "index": 0}
+      ]]
+    },
+    "Fetch GA4 Data": {
+      "main": [[{"node": "Aggregate Metrics", "type": "main", "index": 0}]]
+    },
+    "Fetch Mailchimp Data": {
+      "main": [[{"node": "Aggregate Metrics", "type": "main", "index": 0}]]
+    },
+    "Fetch Asana Data": {
+      "main": [[{"node": "Aggregate Metrics", "type": "main", "index": 0}]]
+    },
+    "Aggregate Metrics": {
+      "main": [[{"node": "Generate AI Summary", "type": "main", "index": 0}]]
+    },
+    "Generate AI Summary": {
+      "main": [[{"node": "Update Google Sheet", "type": "main", "index": 0}]]
+    },
+    "Update Google Sheet": {
+      "main": [[{"node": "Send Email Report", "type": "main", "index": 0}]]
+    },
+    "Send Email Report": {
+      "main": [[{"node": "Post to Slack", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {"executionOrder": "v1"},
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 3,
+  "updatedAt": "2026-01-08T13:20:00.000Z",
+  "versionId": "1"
+}

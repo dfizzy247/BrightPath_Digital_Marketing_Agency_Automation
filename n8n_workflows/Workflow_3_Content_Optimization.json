@@ -1,0 +1,127 @@
+{
+  "name": "BrightPath - Content Optimization",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "content-upload",
+        "responseMode": "onReceived"
+      },
+      "name": "Google Drive Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": "={{$json.id}}"
+      },
+      "name": "Download Content",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [450, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "Analyze this content for quality and provide a score (0-100):\n\n{{$json.data}}\n\nProvide:\n1. Overall quality score\n2. Strengths (3-5 points)\n3. Areas for improvement (3-5 points)\n4. Actionable recommendations\n\nFormat as JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "name": "AI Quality Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [650, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "7",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "Perform SEO analysis on this content:\n\n{{$node['Download Content'].json.data}}\n\nProvide:\n1. SEO score (0-100)\n2. Keyword optimization suggestions\n3. Meta title suggestions (3 options)\n4. Meta description suggestions (2 options)\n5. Header structure recommendations\n\nFormat as JSON."
+            }
+          ]
+        }
+      },
+      "name": "SEO Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [850, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "7",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const qualityScore = $node['AI Quality Analysis'].json.score;\nconst seoScore = $node['SEO Analysis'].json.score;\nconst compositeScore = (qualityScore * 0.6) + (seoScore * 0.4);\n\nreturn [{\n  json: {\n    fileName: $node['Google Drive Webhook'].json.name,\n    qualityScore,\n    seoScore,\n    compositeScore,\n    status: compositeScore >= 80 ? 'Excellent' : compositeScore >= 60 ? 'Good' : 'Needs Work'\n  }\n}];"
+      },
+      "name": "Calculate Scores",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "channel": "={{$node['Google Drive Webhook'].json.createdBy}}",
+        "text": "Content analysis complete for: {{$json.fileName}}\n\nQuality Score: {{$json.qualityScore}}/100\nSEO Score: {{$json.seoScore}}/100\nOverall: {{$json.status}}\n\nView full report: [link]"
+      },
+      "name": "Notify Creator",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Google Drive Webhook": {
+      "main": [[{"node": "Download Content", "type": "main", "index": 0}]]
+    },
+    "Download Content": {
+      "main": [[{"node": "AI Quality Analysis", "type": "main", "index": 0}]]
+    },
+    "AI Quality Analysis": {
+      "main": [[{"node": "SEO Analysis", "type": "main", "index": 0}]]
+    },
+    "SEO Analysis": {
+      "main": [[{"node": "Calculate Scores", "type": "main", "index": 0}]]
+    },
+    "Calculate Scores": {
+      "main": [[{"node": "Notify Creator", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {"executionOrder": "v1"},
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-08T13:20:00.000Z",
+  "versionId": "1"
+}

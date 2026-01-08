@@ -1,0 +1,265 @@
+{
+  "name": "BrightPath - Lead Qualification & Nurture",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "hubspot-lead",
+        "responseMode": "onReceived"
+      },
+      "name": "HubSpot Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "return [{\n  json: {\n    email: $json.properties.email,\n    name: $json.properties.firstname + ' ' + $json.properties.lastname,\n    company: $json.properties.company,\n    phone: $json.properties.phone,\n    jobTitle: $json.properties.jobtitle,\n    leadSource: $json.properties.hs_analytics_source,\n    formResponses: $json.formSubmission\n  }\n}];"
+      },
+      "name": "Parse Lead Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://company.clearbit.com/v2/companies/find",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "domain",
+              "value": "={{$json.company}}"
+            }
+          ]
+        }
+      },
+      "name": "Enrich Company Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [650, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "10",
+          "name": "Clearbit API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "Perform BANT qualification analysis:\n\nLEAD DATA:\n- Company: {{$node['Parse Lead Data'].json.company}}\n- Industry: {{$json.industry}}\n- Company Size: {{$json.employeeCount}}\n- Contact: {{$node['Parse Lead Data'].json.name}} - {{$node['Parse Lead Data'].json.jobTitle}}\n- Form Responses: {{$node['Parse Lead Data'].json.formResponses}}\n\nAssess BANT (Budget, Authority, Need, Timeline):\nProvide scores 0-100 for each with reasoning.\n\nFormat as JSON with:\n- budgetScore, authorityScore, needScore, timelineScore\n- reasoning for each\n- overallQualification (Hot/Warm/Cold/Disqualified)\n- recommendedAction\n- keyTalkingPoints"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "name": "AI BANT Qualification",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [850, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "7",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const bant = $node['AI BANT Qualification'].json;\nconst bantScore = (bant.budgetScore + bant.authorityScore + bant.needScore + bant.timelineScore) / 4;\n\nconst fitScore = 75; // Simplified - would calculate based on ICP criteria\nconst compositeScore = (bantScore * 0.6) + (fitScore * 0.4);\n\nconst grade = compositeScore >= 80 ? 'A' : compositeScore >= 60 ? 'B' : compositeScore >= 40 ? 'C' : 'D';\n\nreturn [{\n  json: {\n    leadScore: Math.round(compositeScore),\n    leadGrade: grade,\n    bantScore: Math.round(bantScore),\n    fitScore,\n    qualification: bant.overallQualification\n  }\n}];"
+      },
+      "name": "Calculate Lead Score",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.leadScore}}",
+              "operation": "largerEqual",
+              "value2": 80
+            }
+          ]
+        }
+      },
+      "name": "Route: A-Grade Lead",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1250, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.leadScore}}",
+              "operation": "largerEqual",
+              "value2": 60
+            },
+            {
+              "value1": "={{$json.leadScore}}",
+              "operation": "smaller",
+              "value2": 80
+            }
+          ]
+        }
+      },
+      "name": "Route: B-Grade Lead",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1250, 400]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "Write a personalized outreach email:\n\nLEAD PROFILE:\n- Name: {{$node['Parse Lead Data'].json.name}}\n- Company: {{$node['Parse Lead Data'].json.company}}\n- Job Title: {{$node['Parse Lead Data'].json.jobTitle}}\n- Pain Points: {{$node['AI BANT Qualification'].json.keyTalkingPoints}}\n\nEMAIL REQUIREMENTS:\n1. Subject line (40-50 chars, personalized)\n2. Opening: Reference specific company detail\n3. Value prop: How we solve their challenge\n4. Brief case study\n5. CTA: Meeting booking link\n6. Tone: Professional, helpful\n7. Length: 150-200 words\n\nGenerate 2 subject line options and email body.\nFormat as JSON."
+            }
+          ]
+        }
+      },
+      "name": "Generate Personalized Email",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1450, 200],
+      "credentials": {
+        "openAiApi": {
+          "id": "7",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{$node['Parse Lead Data'].json.email}}",
+        "subject": "={{$json.subjectLine}}",
+        "emailFormat": "html",
+        "message": "={{$json.emailBody}}"
+      },
+      "name": "Send Outreach Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [1650, 200],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "4",
+          "name": "Gmail"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#sales-leads",
+        "text": "🔥 *A-Grade Lead Alert*\n\nContact: {{$node['Parse Lead Data'].json.name}} ({{$node['Parse Lead Data'].json.company}})\nScore: {{$node['Calculate Lead Score'].json.leadScore}}/100\nQualification: {{$node['Calculate Lead Score'].json.qualification}}\n\nAction: Immediate outreach sent. Follow up within 24 hours."
+      },
+      "name": "Alert Sales Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1850, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{$node['HubSpot Webhook'].json.objectId}}",
+        "updateFields": {
+          "customPropertiesUi": {
+            "customPropertiesValues": [
+              {
+                "property": "lead_score",
+                "value": "={{$node['Calculate Lead Score'].json.leadScore}}"
+              },
+              {
+                "property": "lead_grade",
+                "value": "={{$node['Calculate Lead Score'].json.leadGrade}}"
+              },
+              {
+                "property": "qualification_status",
+                "value": "={{$node['Calculate Lead Score'].json.qualification}}"
+              }
+            ]
+          }
+        }
+      },
+      "name": "Update HubSpot",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [2050, 200],
+      "credentials": {
+        "hubspotApi": {
+          "id": "11",
+          "name": "HubSpot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": "nurture-sequence-workflow-id",
+        "options": {}
+      },
+      "name": "Enroll in Nurture",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [1450, 400]
+    }
+  ],
+  "connections": {
+    "HubSpot Webhook": {
+      "main": [[{"node": "Parse Lead Data", "type": "main", "index": 0}]]
+    },
+    "Parse Lead Data": {
+      "main": [[{"node": "Enrich Company Data", "type": "main", "index": 0}]]
+    },
+    "Enrich Company Data": {
+      "main": [[{"node": "AI BANT Qualification", "type": "main", "index": 0}]]
+    },
+    "AI BANT Qualification": {
+      "main": [[{"node": "Calculate Lead Score", "type": "main", "index": 0}]]
+    },
+    "Calculate Lead Score": {
+      "main": [[
+        {"node": "Route: A-Grade Lead", "type": "main", "index": 0},
+        {"node": "Route: B-Grade Lead", "type": "main", "index": 0}
+      ]]
+    },
+    "Route: A-Grade Lead": {
+      "main": [[{"node": "Generate Personalized Email", "type": "main", "index": 0}]]
+    },
+    "Route: B-Grade Lead": {
+      "main": [[{"node": "Enroll in Nurture", "type": "main", "index": 0}]]
+    },
+    "Generate Personalized Email": {
+      "main": [[{"node": "Send Outreach Email", "type": "main", "index": 0}]]
+    },
+    "Send Outreach Email": {
+      "main": [[{"node": "Alert Sales Team", "type": "main", "index": 0}]]
+    },
+    "Alert Sales Team": {
+      "main": [[{"node": "Update HubSpot", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {"executionOrder": "v1"},
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-08T13:20:00.000Z",
+  "versionId": "1"
+}

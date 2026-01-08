@@ -1,0 +1,580 @@
+{
+  "name": "BrightPath - Project Management Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "asana-project-updates",
+        "responseMode": "onReceived",
+        "responseData": "{ \"status\": \"received\" }",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "name": "Asana Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "asana-project-webhook",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "1",
+          "name": "Asana Webhook Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "// Extract event data from Asana webhook\nconst events = $input.item.json.events || [];\nconst processedEvents = [];\n\nfor (const event of events) {\n  processedEvents.push({\n    eventType: event.action,\n    taskGid: event.resource?.gid,\n    projectGid: event.parent?.gid,\n    userId: event.user?.gid,\n    createdAt: event.created_at,\n    rawEvent: event\n  });\n}\n\nreturn processedEvents.map(event => ({ json: event }));"
+      },
+      "name": "Extract Event Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "get",
+        "taskId": "={{$json.taskGid}}",
+        "additionalFields": {
+          "opt_fields": "name,notes,assignee.name,assignee.email,due_on,completed,completed_at,projects.name,custom_fields,tags.name,parent.name"
+        }
+      },
+      "name": "Get Task Details",
+      "type": "n8n-nodes-base.asana",
+      "typeVersion": 1,
+      "position": [650, 300],
+      "credentials": {
+        "asanaApi": {
+          "id": "2",
+          "name": "Asana API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.eventType}}",
+              "operation": "equals",
+              "value2": "task.added"
+            },
+            {
+              "value1": "={{$json.custom_fields.find(f => f.name === 'Project Type')?.text_value}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "name": "Route: New Project",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.completed}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "Route: Task Completed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Extract client information from custom fields\nconst customFields = $json.custom_fields || [];\nconst findField = (name) => customFields.find(f => f.name === name)?.text_value || '';\n\nreturn [{\n  json: {\n    clientName: findField('Client Name'),\n    clientEmail: findField('Client Email'),\n    projectType: findField('Project Type'),\n    budget: findField('Budget'),\n    startDate: $json.created_at,\n    dueDate: $json.due_on,\n    projectManager: $json.assignee?.name || 'Unassigned',\n    projectManagerEmail: $json.assignee?.email,\n    asanaTaskUrl: `https://app.asana.com/0/${$json.gid}`,\n    asanaProjectGid: $json.projects[0]?.gid,\n    taskGid: $json.gid,\n    taskName: $json.name\n  }\n}];"
+      },
+      "name": "Extract Client Info",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 200]
+    },
+    {
+      "parameters": {
+        "resource": "folder",
+        "operation": "create",
+        "name": "={{$json.clientName}} - {{$json.projectType}} - {{new Date().getFullYear()}}",
+        "options": {
+          "parentId": "={{$env.GDRIVE_PROJECTS_FOLDER_ID}}"
+        }
+      },
+      "name": "Create Google Drive Folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1250, 200],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "share",
+        "fileId": "={{$json.id}}",
+        "permissions": {
+          "role": "reader",
+          "type": "user",
+          "emailAddress": "={{$node['Extract Client Info'].json.clientEmail}}"
+        },
+        "options": {
+          "sendNotificationEmail": false
+        }
+      },
+      "name": "Set Folder Permissions",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1450, 200],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "3",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "// Generate welcome email HTML\nconst clientData = $node['Extract Client Info'].json;\nconst driveFolder = $node['Set Folder Permissions'].json;\n\nconst htmlContent = `\n<div style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;\">\n  <h2 style=\"color: #4285F4;\">Welcome to BrightPath Digital Marketing!</h2>\n  \n  <p>Hi ${clientData.clientName},</p>\n  \n  <p>We're excited to start working on your <strong>${clientData.projectType}</strong> project! Here are your project details:</p>\n  \n  <div style=\"background: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;\">\n    <p><strong>Project Manager:</strong> ${clientData.projectManager}</p>\n    <p><strong>Start Date:</strong> ${new Date(clientData.startDate).toLocaleDateString()}</p>\n    <p><strong>Expected Completion:</strong> ${clientData.dueDate ? new Date(clientData.dueDate).toLocaleDateString() : 'TBD'}</p>\n    <p><strong>Budget:</strong> ${clientData.budget}</p>\n  </div>\n  \n  <h3>Your Project Resources</h3>\n  <ul>\n    <li><a href=\"${clientData.asanaTaskUrl}\">View Project in Asana</a></li>\n    <li><a href=\"${driveFolder.webViewLink}\">Access Project Files</a> (Google Drive)</li>\n  </ul>\n  \n  <p>You'll receive weekly progress updates every Friday. If you have any questions, reply to this email or reach out to ${clientData.projectManager}.</p>\n  \n  <p>Looking forward to delivering exceptional results!</p>\n  \n  <p style=\"margin-top: 30px;\">\n    <strong>The BrightPath Team</strong><br>\n    <a href=\"https://brightpathagency.com\">brightpathagency.com</a>\n  </p>\n</div>\n`;\n\nreturn [{\n  json: {\n    htmlContent,\n    subject: `Welcome to BrightPath! Your ${clientData.projectType} Project`,\n    to: clientData.clientEmail,\n    cc: clientData.projectManagerEmail\n  }\n}];"
+      },
+      "name": "Format Welcome Email",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1650, 200]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{$json.to}}",
+        "subject": "={{$json.subject}}",
+        "emailFormat": "html",
+        "message": "={{$json.htmlContent}}",
+        "options": {
+          "ccList": "={{$json.cc}}"
+        }
+      },
+      "name": "Send Welcome Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [1850, 200],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "4",
+          "name": "Gmail"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#projects",
+        "text": "",
+        "blocksUi": {
+          "blocksValues": [
+            {
+              "type": "header",
+              "text": {
+                "type": "plain_text",
+                "text": "🎉 New Project: {{$node['Extract Client Info'].json.clientName}}"
+              }
+            },
+            {
+              "type": "section",
+              "fields": [
+                {
+                  "type": "mrkdwn",
+                  "text": "*Project Type:*\n{{$node['Extract Client Info'].json.projectType}}"
+                },
+                {
+                  "type": "mrkdwn",
+                  "text": "*Project Manager:*\n{{$node['Extract Client Info'].json.projectManager}}"
+                },
+                {
+                  "type": "mrkdwn",
+                  "text": "*Budget:*\n{{$node['Extract Client Info'].json.budget}}"
+                },
+                {
+                  "type": "mrkdwn",
+                  "text": "*Due Date:*\n{{$node['Extract Client Info'].json.dueDate}}"
+                }
+              ]
+            },
+            {
+              "type": "actions",
+              "elements": [
+                {
+                  "type": "button",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "View in Asana"
+                  },
+                  "url": "{{$node['Extract Client Info'].json.asanaTaskUrl}}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [2050, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "={{$node['Get Task Details'].json.assignee?.email}}",
+        "text": "✅ Task completed: {{$node['Get Task Details'].json.name}}\n\nGreat work! The task has been marked as complete.",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "name": "Notify Assignee",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1050, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "name": "Schedule: Daily Deadline Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 600]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "getAll",
+        "workspace": "={{$env.ASANA_WORKSPACE_ID}}",
+        "options": {
+          "opt_fields": "name,due_on,assignee.name,assignee.email,projects.name,custom_fields"
+        },
+        "filters": {
+          "completed": false
+        }
+      },
+      "name": "Get Active Tasks",
+      "type": "n8n-nodes-base.asana",
+      "typeVersion": 1,
+      "position": [450, 600],
+      "credentials": {
+        "asanaApi": {
+          "id": "2",
+          "name": "Asana API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "// Filter tasks due within 48 hours\nconst now = new Date();\nconst tasks = $input.all();\nconst urgentTasks = [];\n\nfor (const task of tasks) {\n  const dueDate = new Date(task.json.due_on);\n  const hoursUntilDue = (dueDate - now) / (1000 * 60 * 60);\n  \n  if (hoursUntilDue <= 48 && hoursUntilDue >= 0) {\n    urgentTasks.push({\n      json: {\n        ...task.json,\n        hoursUntilDue: Math.round(hoursUntilDue),\n        urgency: hoursUntilDue <= 24 ? 'HIGH' : 'MEDIUM'\n      }\n    });\n  }\n}\n\nreturn urgentTasks;"
+      },
+      "name": "Filter Tasks Due Soon",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 600]
+    },
+    {
+      "parameters": {
+        "channel": "={{$json.assignee?.email}}",
+        "text": "⚠️ *Deadline Alert*\n\nTask: {{$json.name}}\nDue: {{$json.due_on}}\nTime remaining: {{$json.hoursUntilDue}} hours\n\nPriority: {{$json.urgency}}",
+        "otherOptions": {}
+      },
+      "name": "Send Deadline Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [850, 600],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 16 * * 5"
+            }
+          ]
+        }
+      },
+      "name": "Schedule: Weekly Client Update",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 800]
+    },
+    {
+      "parameters": {
+        "resource": "project",
+        "operation": "getAll",
+        "workspace": "={{$env.ASANA_WORKSPACE_ID}}",
+        "returnAll": true,
+        "options": {
+          "opt_fields": "name,custom_fields,owner.name,owner.email"
+        }
+      },
+      "name": "Get Active Projects",
+      "type": "n8n-nodes-base.asana",
+      "typeVersion": 1,
+      "position": [450, 800],
+      "credentials": {
+        "asanaApi": {
+          "id": "2",
+          "name": "Asana API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "// Calculate weekly progress\nconst project = $json;\nconst customFields = project.custom_fields || [];\nconst clientEmail = customFields.find(f => f.name === 'Client Email')?.text_value;\n\nif (!clientEmail) {\n  return [];\n}\n\nreturn [{\n  json: {\n    projectName: project.name,\n    clientEmail,\n    projectManager: project.owner?.name,\n    projectManagerEmail: project.owner?.email,\n    weekEnding: new Date().toLocaleDateString()\n  }\n}];"
+      },
+      "name": "Prepare Weekly Update",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 800]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{$json.clientEmail}}",
+        "subject": "Weekly Project Update - {{$json.projectName}}",
+        "emailFormat": "html",
+        "message": "<h2>Weekly Project Update</h2><p>Week ending: {{$json.weekEnding}}</p><p>Your project is progressing well. Detailed update attached.</p>",
+        "options": {
+          "ccList": "={{$json.projectManagerEmail}}"
+        }
+      },
+      "name": "Send Weekly Update",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [850, 800],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "4",
+          "name": "Gmail"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Asana Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Event Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Event Data": {
+      "main": [
+        [
+          {
+            "node": "Get Task Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Task Details": {
+      "main": [
+        [
+          {
+            "node": "Route: New Project",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route: Task Completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: New Project": {
+      "main": [
+        [
+          {
+            "node": "Extract Client Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Task Completed": {
+      "main": [
+        [
+          {
+            "node": "Notify Assignee",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Client Info": {
+      "main": [
+        [
+          {
+            "node": "Create Google Drive Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Google Drive Folder": {
+      "main": [
+        [
+          {
+            "node": "Set Folder Permissions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Folder Permissions": {
+      "main": [
+        [
+          {
+            "node": "Format Welcome Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Welcome Email": {
+      "main": [
+        [
+          {
+            "node": "Send Welcome Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Welcome Email": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule: Daily Deadline Check": {
+      "main": [
+        [
+          {
+            "node": "Get Active Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Active Tasks": {
+      "main": [
+        [
+          {
+            "node": "Filter Tasks Due Soon",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Tasks Due Soon": {
+      "main": [
+        [
+          {
+            "node": "Send Deadline Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule: Weekly Client Update": {
+      "main": [
+        [
+          {
+            "node": "Get Active Projects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Active Projects": {
+      "main": [
+        [
+          {
+            "node": "Prepare Weekly Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Weekly Update": {
+      "main": [
+        [
+          {
+            "node": "Send Weekly Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 3,
+  "updatedAt": "2026-01-08T13:20:00.000Z",
+  "versionId": "1"
+}
